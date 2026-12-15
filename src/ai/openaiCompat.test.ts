@@ -494,3 +494,96 @@ describe('OpenAICompatibleProvider.diagnose', () => {
     expect(r.slice(2).every((p) => p.ok)).toBe(true);
   });
 });
+
+/** Rejects like a real fetch body or request when its signal aborts, and never settles otherwise. */
+function untilAborted(init: RequestInit | undefined): Promise<never> {
+  return new Promise((_, reject) => {
+    init?.signal?.addEventListener('abort', () =>
+      reject(new DOMException('The operation was aborted.', 'AbortError')),
+    );
+  });
+}
+
+/** Headers arrive at once, the body never does. */
+function stalledBody(init: RequestInit | undefined): Response {
+  return { status: 200, ok: true, text: () => untilAborted(init) } as unknown as Response;
+}
+
+describe('OpenAICompatibleProvider timeouts and cancellation', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('times out when the provider never answers', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => untilAborted(init));
+    const pending = new OpenAICompatibleProvider(gemini).analyze({ text: 'x', units: 'metric' });
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: 'timeout',
+      message: expect.stringContaining('45 seconds'),
+    });
+    await vi.advanceTimersByTimeAsync(45_000);
+    await assertion;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('times out when headers arrive but the body stalls', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => stalledBody(init));
+    const pending = new OpenAICompatibleProvider(gemini).analyze({ text: 'x', units: 'metric' });
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'timeout' });
+    await vi.advanceTimersByTimeAsync(45_000);
+    await assertion;
+  });
+
+  it('cancels a stalled body read when the user cancels', async () => {
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => stalledBody(init));
+    const ac = new AbortController();
+    const pending = new OpenAICompatibleProvider(gemini).analyze(
+      { text: 'x', units: 'metric' },
+      { signal: ac.signal },
+    );
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    ac.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+  });
+
+  it('reports a cancel during an in-flight request as aborted, not as a timeout or network error', async () => {
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => untilAborted(init));
+    const ac = new AbortController();
+    const pending = new OpenAICompatibleProvider(gemini).analyze(
+      { text: 'x', units: 'metric' },
+      { signal: ac.signal },
+    );
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    ac.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+  });
+
+  it('stops waiting to retry a 503 as soon as the user cancels', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue(new Response('{}', { status: 503 }));
+    const ac = new AbortController();
+    const pending = new OpenAICompatibleProvider(gemini).analyze(
+      { text: 'x', units: 'metric' },
+      { signal: ac.signal },
+    );
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'aborted' });
+    await vi.advanceTimersByTimeAsync(100);
+    ac.abort();
+    // No timers advanced past the 2 s retry delay: the cancel must settle on its own.
+    await assertion;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('times out the connection test after 20 seconds', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => untilAborted(init));
+    const pending = new OpenAICompatibleProvider(gemini).testConnection();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      message: expect.stringContaining('20 seconds'),
+    });
+  });
+});
