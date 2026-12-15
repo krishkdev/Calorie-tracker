@@ -587,3 +587,96 @@ describe('OpenAICompatibleProvider timeouts and cancellation', () => {
     });
   });
 });
+
+describe('OpenAICompatibleProvider error mapping', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('maps an unexpected 500 to a generic http error with the provider detail', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: 'Internal failure' } }), { status: 500 }),
+    );
+    const err = await new OpenAICompatibleProvider(openai)
+      .analyze({ text: 'x', units: 'metric' })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AIError);
+    expect(err).toMatchObject({ code: 'http', status: 500 });
+    expect((err as AIError).message).toMatch(/OpenAI returned an error \(500\)\. Internal failure/);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // 500 is not retried
+  });
+
+  it('names the model and base URL on 404', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 404 }));
+    await expect(
+      new OpenAICompatibleProvider(gemini).analyze({ text: 'x', units: 'metric' }),
+    ).rejects.toMatchObject({
+      code: 'http',
+      status: 404,
+      message: expect.stringContaining('"gemini-3.8-flash"'),
+    });
+  });
+
+  it('reports a 200 whose body is not JSON without parsing it as an estimate', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('<html>proxy login</html>', { status: 200 }));
+    await expect(
+      new OpenAICompatibleProvider(gemini).analyze({ text: 'x', units: 'metric' }),
+    ).rejects.toMatchObject({ code: 'http', message: expect.stringContaining('not JSON') });
+  });
+
+  it('maps an empty model reply to the empty code', async () => {
+    fetchMock.mockResolvedValueOnce(reply(''));
+    await expect(
+      new OpenAICompatibleProvider(gemini).analyze({ text: 'x', units: 'metric' }),
+    ).rejects.toMatchObject({ code: 'empty' });
+  });
+
+  it('redacts an echoed key from rate-limit messages and from diagnostics', async () => {
+    vi.useFakeTimers();
+    const echo = () =>
+      new Response(JSON.stringify({ error: { message: `quota for ${openai.apiKey} used` } }), {
+        status: 429,
+      });
+    fetchMock.mockImplementation(async () => echo());
+    const p = new OpenAICompatibleProvider(openai);
+    const pending = p.analyze({ text: 'x', units: 'metric' }).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(2500);
+    const err = (await pending) as AIError;
+    expect(err.code).toBe('rate_limited');
+    expect(`${err.message} ${err.raw}`).not.toContain(openai.apiKey);
+    expect(err.message).toContain('[redacted]');
+    vi.useRealTimers();
+
+    const probes = await p.diagnose();
+    expect(probes.every((r) => !r.ok)).toBe(true);
+    expect(JSON.stringify(probes)).not.toContain(openai.apiKey);
+  });
+
+  it('redacts the key even when the user saved it with surrounding spaces', async () => {
+    const spaced = { ...openai, apiKey: '  sk-spaced-secret  ' };
+    fetchMock.mockResolvedValueOnce(new Response('bad key sk-spaced-secret', { status: 401 }));
+    const r = await new OpenAICompatibleProvider(spaced).testConnection();
+    expect(r.ok).toBe(false);
+    expect(r.message).not.toContain('sk-spaced-secret');
+    // The Authorization header carries the trimmed key, never the padding.
+    const init = (fetchMock.mock.calls[0] as [string, RequestInit])[1];
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer sk-spaced-secret');
+  });
+
+  it('sends requests only to the configured provider, or the proxy with the target header', async () => {
+    fetchMock.mockImplementation(async () => reply(good));
+    await new OpenAICompatibleProvider(gemini).analyze({ text: 'x', units: 'metric' });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    );
+    await new OpenAICompatibleProvider({
+      ...gemini,
+      proxyUrl: 'https://relay.example/v1/',
+    }).analyze({ text: 'x', units: 'metric' });
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe('https://relay.example/v1/chat/completions');
+    expect((init.headers as Record<string, string>)['X-Target-Base-Url']).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/openai',
+    );
+  });
+});
