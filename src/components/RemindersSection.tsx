@@ -44,19 +44,8 @@ export default function RemindersSection() {
     }
     const result = await requestNotificationPermission();
     setSupport(result);
-    if (result === 'granted') {
-      save({ enabled: true });
-      return;
-    }
-    // Still useful without permission: reminders show inside the app while it is open.
+    // SupportNote explains the permission state once the setting is persisted.
     save({ enabled: true });
-    setMessage(
-      result === 'denied'
-        ? 'Notifications are blocked for this site. Reminders will still appear inside the app while it is open. To get them on your lock screen, allow notifications in your browser’s site settings.'
-        : result === 'needs-install'
-          ? 'On iPhone and iPad, notifications only work once the app is added to the Home Screen (Share → Add to Home Screen). Until then, reminders appear inside the app.'
-          : 'This browser cannot show notifications. Reminders will still appear inside the app while it is open.',
-    );
   }
 
   async function test() {
@@ -128,7 +117,9 @@ export default function RemindersSection() {
             />
             Skip the reminder when that meal is already logged
           </label>
-          <SupportNote support={support} />
+          <div role="status">
+            <SupportNote support={support} />
+          </div>
           {support === 'granted' && (
             <button type="button" className="btn btn-secondary w-full" onClick={() => void test()}>
               Send a test notification
@@ -179,5 +170,5 @@ function SupportNote({ support }: { support: NotificationSupport }) {
       <p className={cls}>This browser cannot show notifications; reminders show in the app.</p>
     );
   }
-  return null;
+  return <p className={cls}>Permission pending. Reminders appear inside the app.</p>;
 }

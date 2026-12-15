@@ -38,6 +38,20 @@ describe('RemindersSection', () => {
     expect((await getSettings()).reminders.enabled).toBe(true);
   });
 
+  it('retains in-app reminders if the permission prompt is dismissed', async () => {
+    vi.stubGlobal(
+      'Notification',
+      Object.assign(vi.fn(), {
+        permission: 'default',
+        requestPermission: vi.fn().mockResolvedValue('default'),
+      }),
+    );
+    render(<RemindersSection />);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Remind me to log food' }));
+    expect(await screen.findByText(/Permission pending/)).toBeInTheDocument();
+    expect((await getSettings()).reminders.enabled).toBe(true);
+  });
+
   it('turns a meal off by clearing its time', async () => {
     vi.stubGlobal(
       'Notification',
