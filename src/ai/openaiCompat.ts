@@ -311,6 +311,7 @@ export class OpenAICompatibleProvider implements FoodAnalysisProvider {
     if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
     if (proxyUrl?.trim()) headers['X-Target-Base-Url'] = trimSlash(baseUrl);
 
+    if (signal?.aborted) throw new AIError('aborted', 'Cancelled.');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const onAbort = () => controller.abort();
@@ -390,7 +391,8 @@ export function errorDetail(body: string): string {
 }
 
 function httpError(status: number, body: string, config: ProviderConfig): AIError {
-  const detail = errorDetail(body);
+  const key = config.apiKey.trim();
+  const detail = errorDetail(key ? body.replaceAll(key, '[redacted]') : body);
   const name = getPreset(config.preset).name;
   if (status === 401 || status === 403 || (status === 400 && /api key/i.test(detail))) {
     return new AIError(

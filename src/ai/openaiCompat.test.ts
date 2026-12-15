@@ -66,6 +66,21 @@ afterEach(() => {
 });
 
 describe('OpenAICompatibleProvider.analyze', () => {
+  it('redacts echoed credentials in provider errors', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('Rejected ' + gemini.apiKey, { status: 401 }));
+    const result = await new OpenAICompatibleProvider(gemini).testConnection();
+    expect(JSON.stringify(result)).toContain('[redacted]');
+    expect(JSON.stringify(result)).not.toContain(gemini.apiKey);
+  });
+
+  it('avoids sending previously cancelled requests', async () => {
+    const provider = new OpenAICompatibleProvider(gemini);
+    await expect(
+      provider.analyze({ text: 'egg', units: 'metric' }, { signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ code: 'aborted' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('sends a text request with bearer auth, json mode and Gemini reasoning settings', async () => {
     fetchMock.mockResolvedValueOnce(reply(good));
     const r = await new OpenAICompatibleProvider(gemini).analyze({

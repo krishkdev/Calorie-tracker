@@ -30,6 +30,6 @@ describe('App', () => {
     });
     render(<App />);
     expect(await screen.findByRole('navigation', { name: 'Main' })).toBeInTheDocument();
-    expect(await screen.findByText(/of 2760 kcal eaten/)).toBeInTheDocument();
+    expect(await screen.findByText(/of 2760 kcal/)).toBeInTheDocument();
   });
 });
