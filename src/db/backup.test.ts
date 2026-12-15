@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exportBackup, importBackup, validateBackup } from './backup';
+import { getPreset } from '../ai/presets';
 import { db } from './db';
 import { DEFAULT_SETTINGS } from './defaults';
 import {
@@ -244,5 +245,77 @@ describe('importBackup hardening', () => {
     expect(s.mealCutoffs.lunch).toBe(14);
     expect(s.mealCutoffs.breakfast).toBe(DEFAULT_SETTINGS.mealCutoffs.breakfast);
     expect(s.mealCutoffs.dinner).toBe(DEFAULT_SETTINGS.mealCutoffs.dinner);
+  });
+});
+
+describe('persistence edge cases', () => {
+  const minimal = (over: Record<string, unknown> = {}) => ({
+    app: 'calorie-tracker',
+    schemaVersion: 1,
+    entries: [
+      { id: 'new', dayKey: '2024-01-03', meal: 'lunch', items: [{ name: 'Rice', kcal: 200 }] },
+    ],
+    ...over,
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('rolls back a replace import that fails part-way, keeping the existing diary', async () => {
+    await addEntry({ dayKey: '2024-01-02', meal: 'lunch', items: [egg] });
+    await addFavorite('Egg', [{ ...egg, id: 'x' }]);
+    vi.spyOn(db.favorites, 'bulkPut').mockRejectedValueOnce(new Error('disk full'));
+    await expect(
+      importBackup(minimal({ favorites: [{ id: 'f', name: 'Y', items: [] }] }), 'replace'),
+    ).rejects.toThrow('disk full');
+    const rows = await db.entries.toArray();
+    expect(rows.map((r) => r.dayKey)).toEqual(['2024-01-02']);
+    expect(await db.favorites.count()).toBe(1);
+  });
+
+  it('restores a backup exported with the key onto a fresh device', async () => {
+    await updateSettings({
+      provider: { ...DEFAULT_SETTINGS.provider, preset: 'gemini', apiKey: 'AIza-kept' },
+    });
+    const withKey = JSON.parse(JSON.stringify(await exportBackup({ includeApiKey: true })));
+    await db.settings.clear();
+    await importBackup(withKey, 'replace');
+    expect((await db.settings.get('app'))?.provider.apiKey).toBe('AIza-kept');
+  });
+
+  it('drops the key and resets the provider when a backup names an unknown preset', async () => {
+    await importBackup(
+      minimal({
+        settings: { provider: { preset: 'removed-vendor', apiKey: 'leaky', baseUrl: 'https://x' } },
+      }),
+      'merge',
+    );
+    const provider = (await db.settings.get('app'))!.provider;
+    expect(provider).toEqual(DEFAULT_SETTINGS.provider);
+    expect(provider.apiKey).toBe('');
+  });
+
+  it('coerces non-string provider fields from a hand-edited backup', () => {
+    const s = mergeSettings({
+      provider: { preset: 'openai', apiKey: 42, model: null, jsonMode: 'yes' } as never,
+    });
+    expect(s.provider.apiKey).toBe('');
+    expect(s.provider.model).toBe(getPreset('openai').defaultModel);
+    expect(s.provider.jsonMode).toBe(true);
+  });
+
+  it('rejects files without a numeric schema version or with a non-object body', () => {
+    expect(() => validateBackup(null)).toThrow(/Not a backup/);
+    expect(() => validateBackup([])).toThrow();
+    expect(() => validateBackup({ app: 'calorie-tracker', schemaVersion: '1' })).toThrow();
+  });
+
+  it('treats non-array sections as empty instead of failing', async () => {
+    const summary = await importBackup(
+      { app: 'calorie-tracker', schemaVersion: 1, entries: 'x', weights: {}, favorites: 3 },
+      'merge',
+    );
+    expect(summary).toMatchObject({ entries: 0, weights: 0, favorites: 0 });
   });
 });

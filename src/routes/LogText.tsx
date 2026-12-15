@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { createProvider } from '../ai';
 import { itemsFromAnalysis } from '../ai/mapItems';
@@ -27,6 +27,10 @@ export default function LogText() {
   const [error, setError] = useState<AIError | null>(null);
   const [notes, setNotes] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
+
+  // Leaving the screen cancels an estimate in flight, so a late reply cannot
+  // navigate the user back to the review screen from wherever they went.
+  useEffect(() => () => abort.current?.abort(), []);
 
   async function analyze() {
     if (!text.trim() || busy) return;

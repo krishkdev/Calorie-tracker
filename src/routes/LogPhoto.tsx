@@ -25,6 +25,10 @@ export default function LogPhoto() {
   const [notes, setNotes] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  // Leaving the screen cancels an estimate in flight, so a late reply cannot
+  // navigate the user back to the review screen from wherever they went.
+  useEffect(() => () => abort.current?.abort(), []);
   const vision = settings.provider.supportsVision;
 
   // Release the preview's object URL when leaving the screen.

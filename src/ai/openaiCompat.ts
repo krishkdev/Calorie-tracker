@@ -41,6 +41,13 @@ interface ModelsResponse {
   data?: { id?: string }[];
 }
 
+/** A finished HTTP exchange: the body is read before the timeout and cancel signal let go. */
+interface ProviderResponse {
+  status: number;
+  ok: boolean;
+  text: string;
+}
+
 /**
  * Adapter for servers that speak the OpenAI Chat Completions format
  * (Google Gemini's OpenAI endpoint and OpenAI itself). Runs entirely in the
@@ -110,9 +117,8 @@ export class OpenAICompatibleProvider implements FoodAnalysisProvider {
     try {
       this.assertConfigured();
       const res = await this.request('/models', { method: 'GET' }, opts?.signal, TEST_TIMEOUT_MS);
-      const text = await res.text();
-      if (!res.ok) throw httpError(res.status, text, this.config);
-      const ids = parseModelIds(text);
+      if (!res.ok) throw httpError(res.status, res.text, this.config);
+      const ids = parseModelIds(res.text);
       if (ids.length === 0) {
         // An empty or non-JSON model list (e.g. a proxy's HTML fallback) proves
         // nothing, so fall back to a real, small generation.
@@ -164,7 +170,7 @@ export class OpenAICompatibleProvider implements FoodAnalysisProvider {
         opts?.signal,
         PROBE_TIMEOUT_MS,
       );
-      const text = await res.text();
+      const { text } = res;
       if (!res.ok) throw httpError(res.status, text, this.config);
       const data = JSON.parse(text) as ChatResponse;
       const choice = data.choices?.[0];
@@ -185,9 +191,8 @@ export class OpenAICompatibleProvider implements FoodAnalysisProvider {
     this.assertConfigured();
     await probe('List models', async () => {
       const res = await this.request('/models', { method: 'GET' }, opts?.signal, PROBE_TIMEOUT_MS);
-      const text = await res.text();
-      if (!res.ok) throw httpError(res.status, text, this.config);
-      const ids = parseModelIds(text);
+      if (!res.ok) throw httpError(res.status, res.text, this.config);
+      const ids = parseModelIds(res.text);
       return `${ids.length} models${ids.includes(this.config.model.trim()) ? ', includes yours' : ', yours NOT listed'}`;
     });
     await probe('Bare reply (no options)', () => ask({ messages: minimal, max_tokens: 1024 }));
@@ -246,8 +251,7 @@ export class OpenAICompatibleProvider implements FoodAnalysisProvider {
       const init = { method: 'POST' as const, body: JSON.stringify(payload) };
       let r = await this.request('/chat/completions', init, signal, ANALYZE_TIMEOUT_MS);
       if (RETRY_STATUSES.has(r.status) && !signal?.aborted) {
-        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-        if (signal?.aborted) throw new AIError('aborted', 'Cancelled.');
+        await pause(RETRY_DELAY_MS, signal);
         r = await this.request('/chat/completions', init, signal, ANALYZE_TIMEOUT_MS);
       }
       return r;
@@ -259,7 +263,7 @@ export class OpenAICompatibleProvider implements FoodAnalysisProvider {
     // models that want max_completion_tokens). Retry once with the plain
     // request so an option mismatch never blocks logging.
     if (res.status === 400 && !signal?.aborted) {
-      const err = httpError(res.status, await res.text(), this.config);
+      const err = httpError(res.status, res.text, this.config);
       if (err.code === 'unauthorized' || /response_format|json_object/i.test(err.raw ?? ''))
         throw err;
       for (const key of Object.keys(preset.extraBody ?? {})) delete body[key];
@@ -268,7 +272,7 @@ export class OpenAICompatibleProvider implements FoodAnalysisProvider {
       body.max_completion_tokens = MAX_TOKENS;
       res = await send(body);
     }
-    const text = await res.text();
+    const { text } = res;
     if (!res.ok) throw httpError(res.status, text, this.config);
 
     let data: ChatResponse;
@@ -297,13 +301,17 @@ export class OpenAICompatibleProvider implements FoodAnalysisProvider {
     return reply;
   }
 
-  /** fetch() with auth headers, proxy routing, a timeout, and friendly error mapping. */
+  /**
+   * fetch() with auth headers, proxy routing, a timeout, and friendly error
+   * mapping. The body is read inside the same timeout and cancel scope, so a
+   * server that sends headers and then stalls cannot hang the caller.
+   */
   private async request(
     path: string,
     init: { method: 'GET' | 'POST'; body?: string },
     signal: AbortSignal | undefined,
     timeoutMs: number,
-  ): Promise<Response> {
+  ): Promise<ProviderResponse> {
     if (signal?.aborted) throw new AIError('aborted', 'Cancelled.');
     const { apiKey, baseUrl, proxyUrl } = this.config;
     const headers: Record<string, string> = {};
@@ -311,17 +319,17 @@ export class OpenAICompatibleProvider implements FoodAnalysisProvider {
     if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
     if (proxyUrl?.trim()) headers['X-Target-Base-Url'] = trimSlash(baseUrl);
 
-    if (signal?.aborted) throw new AIError('aborted', 'Cancelled.');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const onAbort = () => controller.abort();
     signal?.addEventListener('abort', onAbort);
     try {
-      return await fetch(`${trimSlash(proxyUrl?.trim() || baseUrl)}${path}`, {
+      const res = await fetch(`${trimSlash(proxyUrl?.trim() || baseUrl)}${path}`, {
         ...init,
         headers,
         signal: controller.signal,
       });
+      return { status: res.status, ok: res.ok, text: await res.text() };
     } catch (e) {
       if (signal?.aborted) throw new AIError('aborted', 'Cancelled.');
       if (controller.signal.aborted) {
@@ -354,6 +362,22 @@ export function suggestModels(ids: string[], preset: Preset, limit = 6): string[
 
 const NON_CHAT =
   /embed|tts|image|imagen|audio|live|native|computer|robot|veo|lyria|research|realtime|transcri|moderation|whisper|dall-e|omni|banana|customtools/i;
+
+/** Waits before a retry, but gives up at once if the user cancels. */
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new AIError('aborted', 'Cancelled.'));
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new AIError('aborted', 'Cancelled.'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function trimSlash(url: string): string {
   return url.trim().replace(/\/+$/, '');
