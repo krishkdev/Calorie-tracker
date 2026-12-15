@@ -9,4 +9,4 @@ Use Node 22 and an empty browser profile. Run `npm ci && npm run build && npm ru
 
 The service worker precaches the app shell. IndexedDB stores the diary and settings per origin. Clearing site data can erase them. New barcode lookups and AI require connectivity. No provider key is needed here. Keys in browser storage are readable by scripts on this origin. A configured proxy receives the Authorization header, so use only a trusted endpoint.
 
-Run `npm test` for database, export, UI and mocked provider regressions. Browser offline behavior and live provider responses need separate verification.
+Run `npm test` for database, export, UI and mocked provider regressions. In a disposable headless Chromium profile, the production app reopened offline after onboarding. Adding a 100 kcal Test pear offline and reloading offline preserved the entry and showed 100 of 2340 kcal eaten. The second entry, restore and live provider calls were not part of that browser check.
