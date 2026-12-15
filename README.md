@@ -5,7 +5,7 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
 A free, open-source calorie tracker in the spirit of Cal AI, with no subscription.
-You bring your own AI key. Your data stays on your device.
+You bring your own AI key. Logs and goals are stored locally; AI inputs are sent directly to the selected external provider. Barcode lookups use Open Food Facts.
 
 **Live app:** https://calorie-tracker-six-navy.vercel.app
 
@@ -65,6 +65,22 @@ If notifications are blocked or unsupported, reminders still appear inside the a
 ## Deploying
 
 Production runs on Vercel through GitHub Actions: every pull request gets a preview deployment, and merging to `main` deploys to production. `main` is protected, so changes go through pull requests with passing CI and a successful preview. Setup steps are in [docs/CI_AND_DEPLOY.md](docs/CI_AND_DEPLOY.md). Any static host works too (an optional GitHub Pages workflow and a `Dockerfile` are included); see [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md).
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[Installable browser app] --> B[Text or photo entry]
+    A --> C[Barcode or manual entry]
+    B --> D[User-configured AI provider]
+    C --> E[Open Food Facts lookup]
+    D --> F[Review and edit]
+    E --> F
+    F --> G[(Local IndexedDB)]
+    G --> H[Daily totals and backup]
+```
+
+Offline access covers locally stored records and manual entry; AI inference and remote barcode lookups require network access. No accuracy benchmark for AI nutrition estimates is claimed.
 
 ## How it works
 
